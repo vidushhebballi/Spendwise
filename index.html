@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Spendwise — Expense Tracker</title>
+  <meta name="theme-color" content="#f5f1ea" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#151412" media="(prefers-color-scheme: dark)" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,650&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">₹</span><span>Spendwise</span></div>
+    <nav class="desk-nav" id="deskNav"></nav>
+    <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
+  </header>
+
+  <main id="app">
+    <!-- HOME -->
+    <section class="view" id="view-home">
+      <div class="month-switch">
+        <button class="icon-btn" data-month="-1" aria-label="Previous month">‹</button>
+        <h2 id="monthLabel">—</h2>
+        <button class="icon-btn" data-month="1" aria-label="Next month">›</button>
+      </div>
+      <div class="hero card">
+        <div class="hero-main">
+          <div class="label">Spent this month</div>
+          <div class="big-num" id="heroSpent">₹0</div>
+          <div class="delta" id="heroDelta"></div>
+        </div>
+        <div class="hero-stats">
+          <div><span class="label">Money in</span><b id="statIn">₹0</b></div>
+          <div><span class="label">Set aside</span><b id="statSaved">₹0</b></div>
+          <div><span class="label">Left over</span><b id="statLeft">₹0</b></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><h3>Where it went</h3></div>
+          <div class="donut-wrap"><canvas id="donut"></canvas><div class="donut-center" id="donutCenter"></div></div>
+          <ul class="cat-list" id="catList"></ul>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Last 6 months</h3></div>
+          <div class="bar-wrap"><canvas id="trend"></canvas></div>
+          <div class="card-head" style="margin-top:18px"><h3>Recent</h3><button class="link" data-go="activity">See all</button></div>
+          <ul class="txn-list compact" id="recentList"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ADD -->
+    <section class="view" id="view-add">
+      <div class="card add-card">
+        <h2 class="view-title">Tell me what you spent</h2>
+        <p class="muted">Say several at once — e.g. <i>“450 on Swiggy, 200 auto, and 1,500 for cricket coaching yesterday by card”</i>.</p>
+        <div class="mic-zone">
+          <button class="mic" id="micBtn" aria-label="Start dictation">
+            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg>
+          </button>
+          <div class="mic-status" id="micStatus">Tap to speak</div>
+        </div>
+        <textarea id="dictText" rows="3" placeholder="…or type / paste here. One line or many: “uber 250, zomato 480, rent 22k on 1st dec”"></textarea>
+        <div class="row-actions">
+          <button class="btn ghost" id="clearDict">Clear</button>
+          <button class="btn ghost" id="addBlank">+ Blank row</button>
+          <button class="btn primary" id="parseBtn">Read it</button>
+        </div>
+      </div>
+      <div class="card" id="previewCard" hidden>
+        <div class="card-head"><h3>Check and save</h3><span class="muted" id="previewCount"></span></div>
+        <div id="previewList" class="preview-list"></div>
+        <div class="row-actions">
+          <button class="btn ghost" id="discardPreview">Discard</button>
+          <button class="btn primary" id="saveAll">Save all</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACTIVITY -->
+    <section class="view" id="view-activity">
+      <div class="filters card">
+        <input type="search" id="search" placeholder="Search description, category…" />
+        <select id="fMonth"></select>
+        <select id="fCat"><option value="">All categories</option></select>
+        <select id="fDir"><option value="">In & out</option><option value="out">Money out</option><option value="in">Money in</option></select>
+      </div>
+      <div class="card"><div id="activityList"></div></div>
+    </section>
+
+    <!-- GOALS -->
+    <section class="view" id="view-goals">
+      <div class="card hero goals-hero">
+        <div class="hero-main">
+          <div class="label">Set aside in all pots</div>
+          <div class="big-num" id="goalsTotal">₹0</div>
+          <div class="delta" id="goalsSub"></div>
+        </div>
+        <button class="btn primary" id="newGoal">+ New pot</button>
+      </div>
+      <div class="goals-grid" id="goalsGrid"></div>
+    </section>
+
+    <!-- IMPORT -->
+    <section class="view" id="view-import">
+      <div class="card">
+        <h2 class="view-title">Import a statement</h2>
+        <p class="muted">Bank or credit-card statements as <b>PDF, CSV, XLS or XLSX</b> — drop several at once. Everything is read in your browser; nothing is uploaded anywhere.</p>
+        <label class="drop" id="dropZone">
+          <input type="file" id="fileInput" multiple accept=".pdf,.csv,.xls,.xlsx,.txt,.tsv" hidden />
+          <div class="drop-icon">⇪</div>
+          <div><b>Drop files here</b> or tap to choose</div>
+          <div class="muted small">HDFC, ICICI, SBI, Axis, Kotak and most other formats work</div>
+        </label>
+        <div class="pw-row" id="pwRow" hidden>
+          <span id="pwMsg">This PDF is password-protected.</span>
+          <input type="password" id="pwInput" placeholder="Statement password" />
+          <button class="btn primary" id="pwGo">Unlock</button>
+        </div>
+        <div class="muted small" style="margin-top:10px">Bulk-adding your own list? <button class="link" id="dlTemplate">Download the CSV template</button> (Date, Description, Amount, Category).</div>
+      </div>
+      <div class="card" id="mapCard" hidden>
+        <details id="mapDetails"><summary id="mapSummary">Columns</summary>
+        <p class="muted small">I guessed which column is which. Fix anything that looks off.</p>
+        <div class="map-grid" id="mapGrid"></div></details>
+      </div>
+      <div class="card" id="reviewCard" hidden>
+        <div class="card-head">
+          <h3>Review <span class="muted" id="reviewCount"></span></h3>
+          <label class="toggle"><input type="checkbox" id="incCredits" checked /> Include money in</label>
+        </div>
+        <div class="review-tools">
+          <button class="link" id="selAll">Select all</button> · <button class="link" id="selNone">None</button>
+          <span class="muted small" id="dupNote"></span>
+        </div>
+        <div class="table-wrap"><table class="review"><thead><tr><th></th><th>Date</th><th>Description</th><th>Category</th><th class="num">Amount</th></tr></thead><tbody id="reviewBody"></tbody></table></div>
+        <div class="row-actions">
+          <button class="btn ghost" id="cancelImport">Cancel</button>
+          <button class="btn primary" id="doImport">Import selected</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="view" id="view-settings">
+      <div class="card">
+        <h2 class="view-title">Settings</h2>
+        <h3>Your data</h3>
+        <p class="muted small">Data lives in this browser only. Back it up now and then, and use Restore to move it to another phone or laptop.</p>
+        <div class="row-actions left">
+          <button class="btn" id="exportJson">Download backup</button>
+          <label class="btn">Restore backup<input type="file" id="importJson" accept=".json" hidden /></label>
+          <button class="btn" id="exportCsv">Export CSV</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Learned rules</h3>
+        <p class="muted small">When you change a transaction's category, I remember it for next time.</p>
+        <ul class="rules" id="rulesList"></ul>
+        <div class="inline-form">
+          <input id="ruleMatch" placeholder="If description contains… (e.g. meghana)" />
+          <select id="ruleCat"></select>
+          <button class="btn" id="addRule">Add rule</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Categories</h3>
+        <div class="chips" id="catChips"></div>
+        <div class="inline-form">
+          <input id="newCatIcon" placeholder="🐶" maxlength="4" style="max-width:70px" />
+          <input id="newCatName" placeholder="New category name (e.g. Pets)" />
+          <input id="newCatKw" placeholder="keywords, comma separated" />
+          <button class="btn" id="addCat">Add</button>
+        </div>
+      </div>
+      <div class="card danger-zone">
+        <h3>Danger zone</h3>
+        <button class="btn danger" id="wipe">Delete all data</button>
+        <button class="btn" id="loadDemo">Load sample data</button>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" id="tabbar">
+    <button data-go="home" class="active"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></button>
+    <button data-go="activity"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Activity</span></button>
+    <button data-go="add" class="tab-add"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg><span>Add</span></button>
+    <button data-go="goals"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg><span>Pots</span></button>
+    <button data-go="import"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg><span>Import</span></button>
+  </nav>
+
+  <dialog id="modal"><form method="dialog" id="modalForm"></form></dialog>
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js" defer></script>
+  <script src="categories.js"></script>
+  <script src="parser.js"></script>
+  <script src="statement.js"></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
