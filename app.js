@@ -40,7 +40,7 @@
 
   // ---------------- State ----------------
   let state = load();
-  function blank() { return { version: 1, txns: [], goals: [], rules: [], customCategories: [] }; }
+  function blank() { return { version: 1, txns: [], goals: [], rules: [], customCategories: [], recurring: [] }; }
   function load() {
     try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.txns)) return Object.assign(blank(), s); } catch (e) {}
     return blank();
@@ -88,6 +88,104 @@
     state.goals.forEach(g => g.entries.forEach(e => { if (monthOf(e.date) === m) potIn += e.amount; }));
     return { spent, income, saved: invested + potIn, byCat };
   }
+
+  // ---------------- Recurring engine ----------------
+  const WD = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const parseISO = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const toISO = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const addD = (s, n) => { const d = parseISO(s); d.setDate(d.getDate() + n); return toISO(d); };
+  const ordinal = n => n === -1 ? 'last' : n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
+
+  // Fill in the details a spoken schedule left implicit ("monthly" -> on this date's day)
+  function normSched(s, startISO) {
+    const d = parseISO(startISO);
+    const r = { freq: s.freq };
+    if (s.freq === 'monthly') {
+      if (s.working) { r.working = true; r.nth = s.nth || 1; }
+      else r.day = s.day != null && s.day !== 0 ? s.day : d.getDate();
+    } else if (s.freq === 'weekly') r.weekday = s.weekday != null ? s.weekday : d.getDay();
+    else if (s.freq === 'yearly') { r.month = s.month != null ? s.month : d.getMonth(); r.day = s.day || d.getDate(); }
+    return r;
+  }
+  function occInMonth(r, y, m) {
+    const dim = new Date(y, m + 1, 0).getDate();
+    if (r.working) {
+      const wd = [];
+      for (let i = 1; i <= dim; i++) { const g = new Date(y, m, i).getDay(); if (g !== 0 && g !== 6) wd.push(i); }
+      const day = r.nth === -1 ? wd[wd.length - 1] : wd[Math.min(r.nth, wd.length) - 1];
+      return toISO(new Date(y, m, day));
+    }
+    return toISO(new Date(y, m, r.day === -1 ? dim : Math.min(r.day, dim)));
+  }
+  // first occurrence strictly after `after`
+  function nextOcc(r, after) {
+    const a = parseISO(after);
+    if (r.freq === 'daily') return addD(after, 1);
+    if (r.freq === 'weekly') { let d = addD(after, 1); while (parseISO(d).getDay() !== r.weekday) d = addD(d, 1); return d; }
+    if (r.freq === 'yearly') {
+      for (let y = a.getFullYear(); y < a.getFullYear() + 3; y++) {
+        const dim = new Date(y, r.month + 1, 0).getDate();
+        const c = toISO(new Date(y, r.month, Math.min(r.day, dim)));
+        if (c > after) return c;
+      }
+    }
+    for (let i = 0; i < 26; i++) {
+      const c = occInMonth(r, a.getFullYear(), a.getMonth() + i);
+      if (c > after) return c;
+    }
+    return null;
+  }
+  const firstOnOrAfter = (r, iso) => nextOcc(r, addD(iso, -1));
+  function schedLabel(s, startISO) {
+    const r = startISO ? normSched(s, startISO) : s;
+    if (r.freq === 'daily') return 'Every day';
+    if (r.freq === 'weekly') return r.weekday != null ? 'Every ' + WD[r.weekday] : 'Every week';
+    if (r.freq === 'yearly') return r.month != null ? `Every year on ${r.day} ${MONTHS[r.month]}` : 'Every year';
+    if (r.working) return `${ordinal(r.nth)[0].toUpperCase() + ordinal(r.nth).slice(1)} working day of every month`;
+    if (r.day === -1) return 'Last day of every month';
+    return r.day ? `Every month on the ${ordinal(r.day)}` : 'Every month';
+  }
+  function perMonth(r) { return r.freq === 'daily' ? 30 : r.freq === 'weekly' ? 52 / 12 : r.freq === 'yearly' ? 1 / 12 : 1; }
+
+  function emitRule(rule, date) {
+    if (String(rule.category).startsWith('pot:')) {
+      const g = state.goals.find(x => x.id === rule.category.slice(4));
+      if (g) g.entries.push({ id: uid(), date, amount: (rule.dir === 'in' ? -1 : 1) * rule.amount, note: rule.desc + ' (scheduled)', recurringId: rule.id });
+      return;
+    }
+    state.txns.push({ id: uid(), date, amount: rule.amount, dir: rule.dir, desc: rule.desc, category: rule.category, method: rule.method || null, note: null, raw: null, source: 'auto', recurringId: rule.id, createdAt: Date.now() });
+  }
+  // Create every occurrence that has come due since the app was last opened.
+  function runRecurring() {
+    const today = todayISO();
+    let made = 0;
+    (state.recurring || []).forEach(r => {
+      if (r.paused) return;
+      let cur = r.lastRun ? nextOcc(r, r.lastRun) : r.start;
+      let guard = 0;
+      while (cur && cur <= today && guard++ < 400) { emitRule(r, cur); r.lastRun = cur; made++; cur = nextOcc(r, cur); }
+    });
+    if (made) { save(); toast(`Added ${made} scheduled entr${made > 1 ? 'ies' : 'y'}`); }
+    return made;
+  }
+  function ruleNext(r) { return r.paused ? null : r.lastRun ? nextOcc(r, r.lastRun) : r.start; }
+  // Build a rule from a schedule; if the first date is today or earlier, log it now.
+  function createRule(sched, base) {
+    const r = Object.assign({ id: uid(), paused: false, createdAt: Date.now() }, normSched(sched, base.date), {
+      desc: base.desc, amount: base.amount, dir: base.dir, category: base.category, method: base.method || null, start: base.date, lastRun: null });
+    state.recurring.push(r);
+    return r;
+  }
+  function repeatOptions(sched, dateISO) {
+    const d = parseISO(dateISO || todayISO());
+    const presets = [null, { freq: 'daily' }, { freq: 'weekly', weekday: d.getDay() }, { freq: 'monthly', day: d.getDate() },
+      { freq: 'monthly', working: true, nth: 1 }, { freq: 'monthly', working: true, nth: -1 }, { freq: 'monthly', day: -1 }, { freq: 'yearly', month: d.getMonth(), day: d.getDate() }];
+    const cur = sched ? JSON.stringify(normSched(sched, dateISO || todayISO())) : 'null';
+    const keys = presets.map(p => p ? JSON.stringify(normSched(p, dateISO || todayISO())) : 'null');
+    if (!keys.includes(cur)) { presets.push(normSched(sched, dateISO)); keys.push(cur); }
+    return presets.map((p, i) => `<option value='${esc(keys[i])}'${keys[i] === cur ? ' selected' : ''}>${p ? '🔁 ' + esc(schedLabel(p, dateISO || todayISO())) : 'Doesn’t repeat'}</option>`).join('');
+  }
+  const readSched = v => { try { return JSON.parse(v); } catch (e) { return null; } };
 
   // ---------------- Navigation ----------------
   const VIEWS = ['home', 'activity', 'add', 'goals', 'import', 'settings'];
@@ -154,13 +252,67 @@
   function txnRow(t) {
     const c = cat(t.category);
     const cls = c.kind === 'transfer' ? 'neutral' : t.dir === 'in' ? 'in' : '';
-    const sub = [c.name, t.method, ui.view === 'home' ? prettyDate(t.date) : null].filter(Boolean).join(' · ');
+    const sub = [t.recurringId ? '🔁 ' + c.name : c.name, t.method, ui.view === 'home' ? prettyDate(t.date) : null].filter(Boolean).join(' · ');
     return `<li class="txn" data-id="${t.id}">${catIcon(c)}<div style="min-width:0"><div class="t1">${esc(t.desc)}</div><div class="t2">${esc(sub)}</div></div><div class="amt ${cls}">${t.dir === 'in' ? '+' : ''}${fmt(t.amount)}</div></li>`;
   }
   function bindTxnRows(root) { $$('.txn', root).forEach(el => el.onclick = () => editTxn(el.dataset.id)); }
 
   // ---------------- Activity ----------------
+  function renderRecurring() {
+    const box = $('#recurringCard');
+    const rules = (state.recurring || []).slice().sort((a, b) => (ruleNext(a) || '9').localeCompare(ruleNext(b) || '9'));
+    box.hidden = !rules.length;
+    if (!rules.length) return;
+    let outM = 0, inM = 0;
+    rules.filter(r => !r.paused).forEach(r => { const v = r.amount * perMonth(r); r.dir === 'in' ? inM += v : outM += v; });
+    $('#recurringSum').textContent = [outM ? fmtR(outM) + '/mo out' : '', inM ? fmtR(inM) + '/mo in' : ''].filter(Boolean).join(' · ');
+    $('#recurringList').innerHTML = rules.map(r => {
+      const pot = String(r.category).startsWith('pot:') && state.goals.find(g => g.id === r.category.slice(4));
+      const c = pot ? { icon: GOAL_KINDS[pot.kind].icon, color: GOAL_KINDS[pot.kind].color, name: 'Pot · ' + pot.name } : cat(r.category);
+      const nx = ruleNext(r);
+      return `<li class="txn${r.paused ? ' paused' : ''}" data-rid="${r.id}">${catIcon(c)}<div style="min-width:0"><div class="t1">${esc(r.desc)}</div><div class="t2">${esc(schedLabel(r))} · ${r.paused ? 'Paused' : 'next ' + esc(prettyDate(nx))}</div></div><div class="amt ${r.dir === 'in' ? 'in' : ''}">${r.dir === 'in' ? '+' : ''}${fmt(r.amount)}</div></li>`;
+    }).join('');
+    $$('#recurringList [data-rid]').forEach(el => el.onclick = () => editRule(el.dataset.rid));
+  }
+
+  function editRule(id) {
+    const r = state.recurring.find(x => x.id === id);
+    if (!r) return;
+    const past = state.txns.filter(t => t.recurringId === r.id).length;
+    openModal(`
+      <h3>Recurring entry</h3>
+      <label>Description<input name="desc" value="${esc(r.desc)}" /></label>
+      <div class="mrow"><label>Amount (₹)<input name="amount" type="number" inputmode="decimal" step="0.01" value="${r.amount}" /></label><label>Money<select name="dir"><option value="out"${r.dir === 'out' ? ' selected' : ''}>Out</option><option value="in"${r.dir === 'in' ? ' selected' : ''}>In</option></select></label></div>
+      <label>Category<select name="category">${catOptions(r.category, true)}</select></label>
+      <label>Repeats<select name="sched">${repeatOptions(r, r.lastRun || r.start).replace(/<option value='null'[^<]*<\/option>/, '')}</select></label>
+      <div class="muted small">${past} logged so far${r.paused ? ' · paused' : ' · next on ' + esc(prettyDate(ruleNext(r)))}. Changes apply to future entries only.</div>
+      <div class="m-actions"><button type="button" class="btn danger" data-a="del">Delete</button><div class="right"><button type="button" class="btn ghost" data-a="pause">${r.paused ? 'Resume' : 'Pause'}</button><button type="button" class="btn primary" data-a="save">Save</button></div></div>`, f => {
+      $('[data-a=pause]', f).onclick = () => {
+        r.paused = !r.paused;
+        // resuming doesn't back-fill the paused period
+        if (!r.paused) { r.lastRun = addD(todayISO(), -1) > (r.lastRun || '') ? addD(todayISO(), -1) : r.lastRun; }
+        save(); closeModal(); runRecurring(); render();
+      };
+      $('[data-a=save]', f).onclick = () => {
+        const amount = parseFloat(f.amount.value);
+        if (!(amount > 0)) { f.amount.focus(); return; }
+        const s = readSched(f.sched.value);
+        Object.assign(r, { desc: f.desc.value.trim() || r.desc, amount, dir: f.dir.value, category: f.category.value });
+        if (s) { ['day', 'nth', 'working', 'weekday', 'month'].forEach(k => delete r[k]); Object.assign(r, s); }
+        save(); closeModal(); render();
+      };
+      $('[data-a=del]', f).onclick = async () => {
+        closeModal();
+        if (!(await confirmBox('Stop this recurring entry?', `No more “${esc(r.desc)}” entries will be added. The ${past} already logged stay in your history.`, 'Stop & delete', true))) return;
+        state.recurring = state.recurring.filter(x => x !== r);
+        state.txns.forEach(t => { if (t.recurringId === r.id) delete t.recurringId; });
+        save(); render();
+      };
+    });
+  }
+
   function renderActivity() {
+    renderRecurring();
     const months = new Set(state.txns.map(t => monthOf(t.date)));
     months.add(monthOf(todayISO()));
     const cur = $('#fMonth').value;
@@ -204,14 +356,14 @@
   }
 
   let toastTimer;
-  function toast(msg, action, fn, ms) {
+  let toast = function (msg, action, fn, ms) {
     const el = $('#toast');
     el.innerHTML = `<span>${msg}</span>` + (action ? `<button>${esc(action)}</button>` : '');
     el.hidden = false;
     if (action) $('button', el).onclick = () => { el.hidden = true; fn(); };
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { el.hidden = true; }, ms || (action ? 7000 : 3000));
-  }
+  };
 
   // ---------------- Edit transaction ----------------
   function merchantKey(desc) {
@@ -229,11 +381,13 @@
       <div class="mrow"><label>Amount (₹)<input name="amount" type="number" inputmode="decimal" step="0.01" value="${t.amount}" /></label><label>Date<input name="date" type="date" value="${t.date}" /></label></div>
       <label>Category<select name="category">${catOptions(t.category)}</select></label>
       <div class="mrow"><label>Paid via<input name="method" value="${esc(t.method || '')}" placeholder="UPI, card, cash…" /></label><label>Note<input name="note" value="${esc(t.note || '')}" /></label></div>
+      ${t.recurringId && state.recurring.some(r => r.id === t.recurringId) ? `<div class="muted small">🔁 Part of a recurring entry (${esc(schedLabel(state.recurring.find(r => r.id === t.recurringId)))}). <button type="button" class="link" data-a="rule">Manage</button></div>` : `<label>Repeat<select name="sched">${repeatOptions(null, t.date)}</select></label>`}
       <div class="m-actions"><button type="button" class="btn danger" data-a="del">Delete</button><div class="right"><button type="button" class="btn ghost" data-a="cancel">Cancel</button><button type="button" class="btn primary" data-a="save">Save</button></div></div>`, f => {
       const seg = () => $$('.seg button', f).forEach(b => b.classList.toggle('on', b.dataset.dir === dir));
       seg();
       $$('.seg button', f).forEach(b => b.onclick = () => { dir = b.dataset.dir; seg(); });
       $('[data-a=cancel]', f).onclick = closeModal;
+      const mr = $('[data-a=rule]', f); if (mr) mr.onclick = () => { closeModal(); editRule(t.recurringId); };
       $('[data-a=del]', f).onclick = () => {
         const idx = state.txns.indexOf(t);
         state.txns.splice(idx, 1); save(); closeModal(); render();
@@ -244,8 +398,14 @@
         if (!(amount > 0)) { f.amount.focus(); return; }
         const oldCat = t.category;
         Object.assign(t, { desc: f.desc.value.trim() || 'Expense', amount, date: f.date.value || t.date, category: f.category.value, method: f.method.value.trim() || null, note: f.note.value.trim() || null, dir });
+        const s = f.sched && readSched(f.sched.value);
+        if (s) {
+          const r = createRule(s, t); r.lastRun = t.date; t.recurringId = r.id;
+          runRecurring();
+          toast(`Set to repeat: ${esc(schedLabel(r))}. Next on ${esc(prettyDate(ruleNext(r)))}.`);
+        }
         save(); closeModal(); render();
-        if (oldCat !== t.category) learn(t);
+        if (oldCat !== t.category && !s) learn(t);
       };
     });
   }
@@ -326,6 +486,10 @@
     items.forEach(it => {
       it.id = uid();
       it.category = classify(it.desc + ' ' + it.raw, it.dir);
+      if (it.schedule) {
+        it.schedule = normSched(it.schedule, it.date);
+        if (!it.dated) it.date = firstOnOrAfter(it.schedule, todayISO());
+      }
       if (it.saving || /\b(pot|fund)\b/i.test(it.raw)) {
         const g = matchGoal(it.raw);
         if (g) { it.category = 'pot:' + g.id; it.desc = it.desc.replace(/^(put|set aside|saved?|moved?|transferred)\s+/i, '').replace(/^(into|in|to|towards)\s+/i, '') || g.name; }
@@ -353,8 +517,10 @@
         <div class="meta">
           <select data-f="category">${catOptions(p.category, true)}</select>
           <input data-f="date" type="date" value="${p.date}" />
+          <select data-f="schedule" class="rep${p.schedule ? ' on' : ''}">${repeatOptions(p.schedule, p.date)}</select>
           <div style="display:flex;gap:4px"><button type="button" class="dirpill ${p.dir}" data-f="dir" title="Toggle money in / out">${p.dir === 'in' ? '+ In' : '− Out'}</button><button type="button" class="x" data-f="del" aria-label="Remove">×</button></div>
         </div>
+        ${p.schedule ? `<div class="raw sched-note">🔁 ${p.date > todayISO() ? `Nothing logged yet — first entry on ${prettyDate(p.date)}, then ` : 'Logged now, then '}${esc(schedLabel(p.schedule, p.date).replace(/^Every/, 'every'))}, automatically.</div>` : ''}
         ${p.raw ? `<div class="raw">heard: “${esc(p.raw)}”${p.method ? ' · ' + esc(p.method) : ''}</div>` : ''}
       </div>`).join('');
     $$('.prow').forEach(row => {
@@ -363,6 +529,8 @@
         const f = el.dataset.f;
         if (f === 'del') el.onclick = () => { ui.preview = ui.preview.filter(x => x !== p); renderPreview(); };
         else if (f === 'dir') el.onclick = () => { p.dir = p.dir === 'in' ? 'out' : 'in'; if (p.dir === 'in' && cat(p.category).kind === 'expense') p.category = classify(p.desc, 'in'); renderPreview(); };
+        else if (f === 'schedule') el.onchange = () => { p.schedule = readSched(el.value); renderPreview(); };
+        else if (f === 'date') el.onchange = () => { if (p.schedule && !p.schedule.working && p.schedule.freq !== 'daily') p.schedule = normSched({ freq: p.schedule.freq }, el.value); p.date = el.value; renderPreview(); };
         else el.oninput = el.onchange = () => {
           p[f] = f === 'amount' ? el.value : el.value;
           if (f === 'category') { p._userCat = true; row.classList.toggle('goal', el.value.startsWith('pot:')); }
@@ -376,9 +544,14 @@
   $('#saveAll').onclick = () => {
     const valid = ui.preview.filter(p => +p.amount > 0);
     if (!valid.length) { toast('Add an amount first'); return; }
-    const addedTx = [], addedPot = [];
+    const addedTx = [], addedPot = [], addedRules = [];
     const now = Date.now();
     valid.forEach((p, i) => {
+      if (p.schedule) {
+        const r = createRule(p.schedule, { date: p.date || todayISO(), desc: p.desc || 'Expense', amount: Math.round(+p.amount * 100) / 100, dir: p.dir, category: p.category, method: p.method });
+        addedRules.push(r);
+        return;
+      }
       if (String(p.category).startsWith('pot:')) {
         const g = state.goals.find(x => x.id === p.category.slice(4));
         if (g) { const e = { id: uid(), date: p.date, amount: (p.dir === 'in' ? -1 : 1) * +p.amount, note: p.desc }; g.entries.push(e); addedPot.push([g, e]); }
@@ -388,14 +561,20 @@
       state.txns.push(t); addedTx.push(t);
       if (p._userCat && p.raw) { const k = merchantKey(t.desc); if (k.length >= 3 && classify(t.desc, t.dir) !== t.category) { const ex = state.rules.find(r => r.match === k); ex ? ex.category = t.category : state.rules.push({ match: k, category: t.category }); } }
     });
+    const before = state.txns.length;
+    if (addedRules.length) { const tmp = toast; toast = () => {}; runRecurring(); toast = tmp; }
+    const ruleTx = state.txns.slice(before);
     save();
     ui.preview = []; renderPreview(); $('#dictText').value = '';
-    const sum = valid.reduce((s, p) => s + +p.amount, 0);
+    const sum = valid.filter(p => !p.schedule || p.date <= todayISO()).reduce((s, p) => s + +p.amount, 0);
     const parts = [];
     if (addedTx.length) parts.push(`${addedTx.length} transaction${addedTx.length > 1 ? 's' : ''}`);
     if (addedPot.length) parts.push(`${addedPot.length} to pots`);
-    toast(`Saved ${parts.join(' + ')} · ${fmt(sum)}`, 'Undo', () => {
-      state.txns = state.txns.filter(t => !addedTx.includes(t));
+    if (addedRules.length) parts.push(`${addedRules.length} recurring`);
+    toast(`Saved ${parts.join(' + ')}${sum ? ' · ' + fmt(sum) : ''}`, 'Undo', () => {
+      state.txns = state.txns.filter(t => !addedTx.includes(t) && !ruleTx.includes(t));
+      state.recurring = state.recurring.filter(r => !addedRules.includes(r));
+      state.goals.forEach(g => { g.entries = g.entries.filter(e => !addedRules.some(r => r.id === e.recurringId)); });
       addedPot.forEach(([g, e]) => { g.entries = g.entries.filter(x => x !== e); });
       save(); render();
     });
@@ -722,6 +901,8 @@
       const td = new Date(); td.setMonth(td.getMonth() + months);
       state.goals.push({ id: uid(), name, kind, target, targetDate: target ? td.getFullYear() + '-' + pad(td.getMonth() + 1) + '-01' : null, createdAt: now, entries: entries.map(([o, a, n]) => ({ id: uid(), date: d(o), amount: a, note: n })) });
     };
+    state.recurring.push(Object.assign({ id: uid(), paused: false, desc: 'Salary', amount: 85000, dir: 'in', category: 'income', method: null, start: d(2), lastRun: d(2) }, { freq: 'monthly', working: true, nth: 1 }));
+    state.recurring.push(Object.assign({ id: uid(), paused: false, desc: 'Netflix', amount: 649, dir: 'out', category: 'subscriptions', method: 'Card', start: d(4), lastRun: d(4) }, normSched({ freq: 'monthly' }, d(4))));
     g('Bali trip', 'vacation', 120000, 6, [[60, 20000, 'Starting balance'], [30, 15000, 'Nov salary'], [2, 15000, 'Dec salary']]);
     g('Long-term investing', 'investment', null, 0, [[60, 50000, 'Starting balance'], [2, 10000, null]]);
     g('New MacBook', 'purchase', 180000, 10, [[30, 25000, null]]);
@@ -738,6 +919,9 @@
   window.addEventListener('storage', e => { if (e.key === KEY) { state = load(); render(); } });
   if (!SR) $('#micStatus').textContent = 'Tip: voice works best in Chrome / Safari. You can also use your keyboard’s mic.';
 
+  if (!state.recurring) state.recurring = [];
+  runRecurring();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && runRecurring()) render(); });
   go(location.hash.slice(1) || 'home');
   if (!state.txns.length && !state.goals.length && ui.view === 'home') {
     $('#heroDelta').innerHTML = 'Welcome! Tap the mic to log your first expense — or <button class="link" id="tryDemo" style="color:inherit;text-decoration:underline">load sample data</button> to look around.';

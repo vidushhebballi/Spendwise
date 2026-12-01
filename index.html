@@ -63,8 +63,8 @@
     <!-- ADD -->
     <section class="view" id="view-add">
       <div class="card add-card">
-        <h2 class="view-title">Tell me what you spent</h2>
-        <p class="muted">Say several at once — e.g. <i>“450 on Swiggy, 200 auto, and 1,500 for cricket coaching yesterday by card”</i>.</p>
+        <h2 class="view-title">What came in or went out?</h2>
+        <p class="muted">Say several at once — e.g. <i>“450 on Swiggy, 200 auto, and 1,500 for cricket coaching yesterday by card”</i>. Add <i>“every month”</i> or <i>“1st working day of every month”</i> to make it recurring.</p>
         <div class="mic-zone">
           <button class="mic" id="micBtn" aria-label="Start dictation">
             <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg>
@@ -95,6 +95,11 @@
         <select id="fMonth"></select>
         <select id="fCat"><option value="">All categories</option></select>
         <select id="fDir"><option value="">In & out</option><option value="out">Money out</option><option value="in">Money in</option></select>
+      </div>
+      <div class="card" id="recurringCard" hidden>
+        <div class="card-head"><h3>🔁 Recurring</h3><span class="muted small" id="recurringSum"></span></div>
+        <ul class="txn-list" id="recurringList"></ul>
+        <div class="muted small" style="margin-top:6px">These add themselves on schedule whenever you open the app.</div>
       </div>
       <div class="card"><div id="activityList"></div></div>
     </section>

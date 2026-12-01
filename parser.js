@@ -116,6 +116,44 @@
     return { date: null, text };
   }
 
+  // ---------- Recurring schedules ----------
+  const ORD = { first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5, last: -1 };
+  const ordNum = s => { s = s.toLowerCase(); if (s in ORD) return ORD[s]; const n = parseInt(s, 10); return isNaN(n) ? null : n; };
+  const ORD_RE = '\\b(first|second|third|fourth|fifth|last|\\d{1,2}(?:st|nd|rd|th)?)';
+  const EVERY = '(?:every|each|of\\s+every|of\\s+each|a|per)';
+  const SCHED = [
+    // 1st working day of every month / last working day each month
+    { re: new RegExp('(?:on\\s+)?(?:the\\s+)?' + ORD_RE + '\\s+(?:working|business|work)\\s*days?\\s*(?:of\\s+)?' + EVERY + '\\s*month', 'i'),
+      fn: m => ({ freq: 'monthly', nth: ordNum(m[1]), working: true }) },
+    { re: new RegExp('(?:every|each)\\s+month\\s+on\\s+(?:the\\s+)?' + ORD_RE + '\\s+(?:working|business)\\s*days?', 'i'),
+      fn: m => ({ freq: 'monthly', nth: ordNum(m[1]), working: true }) },
+    // 5th of every month / last day of every month
+    { re: new RegExp('(?:on\\s+)?(?:the\\s+)?' + ORD_RE + '(?:\\s+day)?\\s*(?:of\\s+)?' + EVERY + '\\s*month', 'i'),
+      fn: m => ({ freq: 'monthly', day: ordNum(m[1]) }) },
+    { re: new RegExp('(?:every|each)\\s+month\\s+on\\s+(?:the\\s+)?' + ORD_RE, 'i'), fn: m => ({ freq: 'monthly', day: ordNum(m[1]) }) },
+    { re: new RegExp('monthly\\s+on\\s+(?:the\\s+)?' + ORD_RE, 'i'), fn: m => ({ freq: 'monthly', day: ordNum(m[1]) }) },
+    // every monday / weekly on friday
+    { re: new RegExp('(?:every|each|weekly\\s+on)\\s+(' + WEEKDAYS.join('|') + ')s?', 'i'), fn: m => ({ freq: 'weekly', weekday: WEEKDAYS.indexOf(m[1].toLowerCase()) }) },
+    { re: /\b(?:every|each|per|a)\s+(?:week|wk)\b|\bweekly\b/i, fn: () => ({ freq: 'weekly' }) },
+    { re: /\b(?:every|each|per|a)\s+month\b|\bmonthly\b|\bmonthy\b/i, fn: () => ({ freq: 'monthly' }) },
+    { re: /\b(?:every|each|per|a)\s+(?:year|annum)\b|\byearly\b|\bannual(?:ly)?\b/i, fn: () => ({ freq: 'yearly' }) },
+    { re: /\b(?:every|each|per|a)\s+day\b|\bdaily\b/i, fn: () => ({ freq: 'daily' }) },
+  ];
+  const SCHED_FILLER = /\b(?:and\s+)?(?:please\s+)?(?:schedule[ds]?|scheduling|set\s*up|setup|recurring|recurrent|repeat(?:s|ing)?|automate[ds]?|automatic(?:ally)?|auto|standing|entry|entries|it|this|as\s+an?)\b/gi;
+
+  function extractSchedule(text) {
+    for (const p of SCHED) {
+      const m = text.match(p.re);
+      if (m) {
+        const sched = p.fn(m);
+        let rest = text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length);
+        rest = rest.replace(SCHED_FILLER, ' ').replace(/\s+/g, ' ').trim();
+        return { schedule: sched, text: rest };
+      }
+    }
+    return { schedule: null, text };
+  }
+
   // ---------- Payment method ----------
   const METHODS = [
     { re: /\b(?:by|via|using|through|with|on)?\s*(?:my\s+)?credit\s*card\b/i, v: 'Credit card' },
@@ -140,7 +178,7 @@
   const AMT_RE = /(?:(₹|rs\.?|inr|rupees)\s*)?(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?!\d|st\b|nd\b|rd\b|th\b)\s*(k\b|thousand\b|lakhs?\b|lacs?\b|crores?\b)?\s*(\/-|rupees?\b|rs\b\.?|bucks\b|inr\b)?/gi;
 
   function findAmounts(text) {
-    text = text.replace(/@@[\d-]+@@/g, x => ' '.repeat(x.length));
+    text = text.replace(/@@[\d-]+@@|§§\d+§§/g, x => ' '.repeat(x.length));
     const res = [];
     let m;
     AMT_RE.lastIndex = 0;
@@ -163,10 +201,10 @@
     return res;
   }
 
-  const FILLER = new Set(['i', 'ive', "i've", 'we', 'spent', 'spend', 'spending', 'paid', 'pay', 'paying', 'bought', 'buy', 'got', 'get', 'for', 'on', 'at', 'to', 'the', 'a', 'an', 'of', 'rupees', 'rupee', 'rs', 'bucks', 'inr', 'was', 'were', 'is', 'and', 'also', 'then', 'plus', 'my', 'me', 'some', 'it', 'total', 'around', 'about', 'approx', 'approximately', 'roughly', 'worth', 'just', 'gave', 'give', 'had', 'have', 'did', 'made', 'make', 'payment', 'expense', 'another', 'with', 'in', 'from', 'towards', 'like', 'so', 'um', 'uh', 'okay', 'ok', 'cost', 'costs', 'costed', 'amount', 'that', 'this', 'which', 'received', 'receive', 'credited', 'via', 'by', 'using', 'through']);
+  const FILLER = new Set(['i', 'ive', "i've", 'we', 'spent', 'spend', 'spending', 'paid', 'pay', 'paying', 'bought', 'buy', 'got', 'get', 'for', 'on', 'at', 'to', 'the', 'a', 'an', 'of', 'rupees', 'rupee', 'rs', 'bucks', 'inr', 'was', 'were', 'is', 'and', 'also', 'then', 'plus', 'my', 'me', 'some', 'it', 'total', 'around', 'about', 'approx', 'approximately', 'roughly', 'worth', 'just', 'gave', 'give', 'had', 'have', 'did', 'made', 'make', 'payment', 'expense', 'another', 'with', 'in', 'from', 'towards', 'like', 'so', 'um', 'uh', 'okay', 'ok', 'cost', 'costs', 'costed', 'amount', 'that', 'this', 'which', 'received', 'receive', 'credited', 'every', 'each', 'schedule', 'scheduled', 'recurring', 'via', 'by', 'using', 'through']);
   // keep these words when they are part of a description start ("gift for mom")
   function cleanDesc(s) {
-    let words = s.replace(/@@[\d-]+@@/g, ' ').replace(/[₹]/g, ' ').replace(/[^\p{L}\p{N}&'.\-\s]/gu, ' ').split(/\s+/).filter(Boolean);
+    let words = s.replace(/@@[\d-]+@@|§§\d+§§/g, ' ').replace(/[₹]/g, ' ').replace(/[^\p{L}\p{N}&'.\-\s]/gu, ' ').split(/\s+/).filter(Boolean);
     // strip filler from both ends only, keep inner words ("lunch with friends")
     while (words.length && FILLER.has(words[0].toLowerCase().replace(/[.']/g, ''))) words.shift();
     while (words.length && FILLER.has(words[words.length - 1].toLowerCase().replace(/[.']/g, ''))) words.pop();
@@ -222,7 +260,10 @@
       .replace(/\s+/g, ' ');
 
     // 1. coarse chunks by separators
+    const scheds = [];
     let chunks = splitChunks(text).map(c => {
+      const sc = extractSchedule(c.text);
+      if (sc.schedule) { scheds.push(sc.schedule); c = { ...c, text: sc.text + ' §§' + (scheds.length - 1) + '§§' }; }
       const d = extractDate(c.text, today);
       // keep the date phrase out of amount detection, re-attach as a marker
       const t = d.date ? d.text + ' @@' + d.date + '@@' : c.text;
@@ -238,9 +279,14 @@
       const leftover = cleanDesc(dateOnly.text);
       const next = chunks[i + 1];
       const nextDescFirst = next && next.amts.length && cleanDesc(next.text.slice(0, next.amts[0].index));
-      if (!leftover && dateOnly.date) { merged.push({ text: c.text, sep: c.sep, dateOnly: true }); continue; }
-      if (!leftover) continue;
-      if (next && (nextDescFirst || !merged.length)) {
+      const hasSched = /§§\d+§§/.test(c.text);
+      if (!leftover && dateOnly.date && !hasSched) { merged.push({ text: c.text, sep: c.sep, dateOnly: true }); continue; }
+      if (!leftover && !hasSched) continue;
+      if (!leftover && hasSched && merged.length) {
+        // a schedule phrase on its own ("…credited today. every month") belongs to the entry before it
+        const prev = merged[merged.length - 1];
+        prev.text = prev.text + ' ' + c.text; prev.sep = c.sep;
+      } else if (next && (nextDescFirst || !merged.length)) {
         next.text = c.text + (c.sep.trim() === ',' ? ', ' : ' ' + (c.sep.trim() || '') + ' ') + next.text;
         next.amts = findAmounts(next.text);
       } else if (merged.length) {
@@ -260,7 +306,9 @@
       for (const piece of pieces) {
         const dm = extractDate(piece, today);
         if (dm.date) currentDate = dm.date;
-        const mm = extractMethod(dm.text);
+        const sm = dm.text.match(/§§(\d+)§§/);
+        const sc = sm ? { schedule: scheds[+sm[1]], text: dm.text.replace(/\s*§§\d+§§/g, ' ') } : extractSchedule(dm.text);
+        const mm = extractMethod(sc.text);
         const a = findAmounts(mm.text);
         if (!a.length) continue;
         // choose the currency-marked amount, else the largest
@@ -276,9 +324,10 @@
           date: dm.date || null,
           _explicitDate: !!dm.date,
           method: mm.method,
+          schedule: sc.schedule,
           dir: isIncome ? 'in' : 'out',
           saving: isSaving,
-          raw: piece.replace(/\s*@@[\d-]+@@/g, '').trim(),
+          raw: piece.replace(/\s*(@@[\d-]+@@|§§\d+§§)/g, '').trim(),
         });
         if (dm.date) items[items.length - 1].date = dm.date;
         else if (currentDate) items[items.length - 1].date = currentDate;
@@ -286,13 +335,14 @@
     }
     const firstDated = items.find(i => i.date);
     items.forEach(i => {
+      i.dated = !!i._explicitDate;
       if (!i.date) i.date = firstDated ? firstDated.date : iso(today);
       delete i._explicitDate;
     });
     return items;
   }
 
-  const api = { parse, wordsToDigits, extractDate, findAmounts, cleanDesc, iso };
+  const api = { parse, wordsToDigits, extractDate, extractSchedule, findAmounts, cleanDesc, iso };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Parser = api;
 })(typeof window !== 'undefined' ? window : globalThis);
