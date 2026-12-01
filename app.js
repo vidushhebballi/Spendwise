@@ -45,7 +45,99 @@
     try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.txns)) return Object.assign(blank(), s); } catch (e) {}
     return blank();
   }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toast('Could not save — storage full?'); } }
+  function cacheLocal() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+  function save() {
+    state.updatedAt = Date.now();
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toast('Could not save on this device — storage full?'); }
+    Sync.schedule();
+  }
+
+  // ---------------- Cloud sync (Claude-hosted version) ----------------
+  // Data lives in the viewer's private db subtree: one "meta" doc + one doc per month of transactions.
+  const caps = { db: null, user: null, dictation: null, downloads: null, desktop: null, sample: null };
+  const CLIENT = 'c' + Math.random().toString(36).slice(2, 10);
+  const Sync = (() => {
+    let col = null, ready = false, timer = null, flushing = false, again = false, written = {}, status = 'local';
+    const PENDING = KEY + '.pending';
+    function setStatus(s, note) {
+      status = s;
+      const el = document.getElementById('syncStatus');
+      if (el) { el.dataset.s = s; el.title = note || ''; el.textContent = { local: 'On this device', connecting: 'Connecting…', saving: 'Saving…', synced: 'Synced', offline: 'Offline · saved here' }[s] || s; el.hidden = !col && s === 'local'; }
+    }
+    function toDocs(s) {
+      const docs = { meta: { kind: 'meta', version: 1, updatedAt: s.updatedAt || 0, goals: s.goals, rules: s.rules, customCategories: s.customCategories, recurring: s.recurring } };
+      for (const t of s.txns) { const k = 'tx-' + monthOf(t.date); (docs[k] = docs[k] || { kind: 'tx', txns: [] }).txns.push(t); }
+      return docs;
+    }
+    function fromDocs(list) {
+      const s = blank();
+      for (const [id, d] of list) {
+        if (id === 'meta') Object.assign(s, { goals: d.goals || [], rules: d.rules || [], customCategories: d.customCategories || [], recurring: d.recurring || [], updatedAt: d.updatedAt || 0 });
+        else if (id.startsWith('tx-')) s.txns.push(...(d.txns || []));
+      }
+      return s;
+    }
+    const strip = d => { const c = Object.assign({}, d); delete c.by; return JSON.stringify(c); };
+    function schedule() {
+      try { localStorage.setItem(PENDING, '1'); } catch (e) {}
+      if (!col || !ready) return;
+      clearTimeout(timer); timer = setTimeout(flush, 600);
+    }
+    async function flush() {
+      if (flushing) { again = true; return; }
+      flushing = true; setStatus('saving');
+      try {
+        const docs = toDocs(state);
+        for (const [id, body] of Object.entries(docs)) {
+          const j = strip(body);
+          if (written[id] === j) continue;
+          await col.doc(id).set(Object.assign({}, body, { by: CLIENT }));
+          written[id] = j;
+        }
+        for (const id of Object.keys(written)) if (!docs[id]) { await col.doc(id).delete(); delete written[id]; }
+        try { localStorage.removeItem(PENDING); } catch (e) {}
+        setStatus('synced');
+      } catch (e) {
+        if (e && e.code === 'quota_exceeded') { setStatus('offline', e.message); toast('Cloud storage is full — your latest changes are saved on this device only.', null, null, 9000); }
+        else { setStatus('offline', e && e.message); setTimeout(() => schedule(), 5000 + Math.random() * 3000); }
+      } finally {
+        flushing = false;
+        if (again) { again = false; flush(); }
+      }
+    }
+    function adopt(snapDocs) {
+      written = {};
+      for (const [id, d] of snapDocs) written[id] = strip(d);
+      state = fromDocs(snapDocs); cacheLocal();
+    }
+    function start(db, userId, onFirst) {
+      col = db.collection('data/users/' + userId);
+      setStatus('connecting');
+      let first = true;
+      const t = setTimeout(() => { if (first) { setStatus('offline', 'Can’t reach cloud storage yet'); } }, 10000);
+      col.onSnapshot(snap => {
+        if (first) {
+          if (snap.metadata.fromCache) return;          // wait for the store's definitive answer
+          first = false; clearTimeout(t); ready = true;
+          const list = snap.docs.map(d => [d.id, d.data()]);
+          let pending = false; try { pending = localStorage.getItem(PENDING) === '1'; } catch (e) {}
+          const remote = list.length ? fromDocs(list) : null;
+          const localHas = state.txns.length || state.goals.length || (state.recurring || []).length;
+          if (!remote) { setStatus('synced'); if (localHas) flush(); }
+          else if (pending && localHas && (state.updatedAt || 0) > (remote.updatedAt || 0)) {
+            for (const [id, d] of list) written[id] = strip(d);
+            flush();
+          } else { adopt(list); setStatus('synced'); }
+          onFirst(); return;
+        }
+        if (snap.metadata.hasPendingWrites) return;
+        const foreign = snap.docChanges().some(c => c.type !== 'removed' && (c.doc.data() || {}).by !== CLIENT) ||
+          snap.docChanges().some(c => c.type === 'removed' && written[c.doc.id]);
+        if (foreign && !flushing) { adopt(snap.docs.map(d => [d.id, d.data()])); setStatus('synced'); runRecurring(); render(); toast('Updated from your other device'); }
+      }, err => { clearTimeout(t); setStatus('offline', err && err.message); if (first) { first = false; onFirst(); } });
+    }
+    return { schedule, start, setStatus, get live() { return !!col; } };
+  })();
 
   const ui = { view: 'home', month: monthOf(todayISO()), preview: [], imp: null };
 
@@ -153,7 +245,9 @@
       if (g) g.entries.push({ id: uid(), date, amount: (rule.dir === 'in' ? -1 : 1) * rule.amount, note: rule.desc + ' (scheduled)', recurringId: rule.id });
       return;
     }
-    state.txns.push({ id: uid(), date, amount: rule.amount, dir: rule.dir, desc: rule.desc, category: rule.category, method: rule.method || null, note: null, raw: null, source: 'auto', recurringId: rule.id, createdAt: Date.now() });
+    const id = 'r-' + rule.id + '-' + date;
+    if (state.txns.some(t => t.id === id)) return;
+    state.txns.push({ id, date, amount: rule.amount, dir: rule.dir, desc: rule.desc, category: rule.category, method: rule.method || null, note: null, raw: null, source: 'auto', recurringId: rule.id, createdAt: Date.now() });
   }
   // Create every occurrence that has come due since the app was last opened.
   function runRecurring() {
@@ -188,7 +282,7 @@
   const readSched = v => { try { return JSON.parse(v); } catch (e) { return null; } };
 
   // ---------------- Navigation ----------------
-  const VIEWS = ['home', 'activity', 'add', 'goals', 'import', 'settings'];
+  const VIEWS = ['home', 'activity', 'add', 'goals', 'import', 'ask', 'prefs'];
   function go(v) {
     if (!VIEWS.includes(v)) v = 'home';
     ui.view = v;
@@ -199,7 +293,7 @@
     window.scrollTo({ top: 0 });
   }
   function render() {
-    ({ home: renderHome, activity: renderActivity, goals: renderGoals, settings: renderSettings, add: () => {}, import: () => {} })[ui.view]();
+    ({ home: renderHome, activity: renderActivity, goals: renderGoals, prefs: renderSettings, add: () => {}, import: () => {}, ask: () => window.SWAI && SWAI.render() })[ui.view]();
   }
 
   // ---------------- Home ----------------
@@ -215,6 +309,10 @@
       const pct = Math.round((t.spent - prev.spent) / prev.spent * 100);
       $('#heroDelta').textContent = `${pct >= 0 ? '▲' : '▼'} ${Math.abs(pct)}% vs ${monthLabel(shiftMonth(m, -1))} (${fmt(prev.spent)})`;
     } else $('#heroDelta').textContent = t.spent ? '' : prev.spent ? `Nothing logged yet · ${monthLabel(shiftMonth(m, -1))} was ${fmtR(prev.spent)}` : 'Nothing logged yet this month';
+    if (!state.txns.length && !state.goals.length) {
+      $('#heroDelta').innerHTML = 'Welcome! Tap the mic to log your first expense — or <button class="link" id="tryDemo" style="color:inherit;text-decoration:underline">load sample data</button> to look around.';
+      $('#tryDemo').onclick = () => { demo(); save(); ui.month = demoMonth(); go('home'); };
+    }
     $('#statIn').textContent = fmtR(t.income);
     $('#statSaved').textContent = fmtR(t.saved);
     const left = t.income - t.spent - t.saved;
@@ -430,7 +528,33 @@
     $('#micBtn').classList.toggle('listening', on);
     $('#micStatus').textContent = msg || (on ? 'Listening… tap again when done' : 'Tap to speak');
   }
+  // One dictation service, routed to whichever input asked for it (Add screen or Ask chat).
+  let dictBound = false, dictSink = null;
+  function dictate(sink) {
+    const d = caps.dictation;
+    if (!dictBound) {
+      dictBound = true;
+      d.onPartial(e => dictSink && dictSink.partial && dictSink.partial(e.text || ''));
+      d.onFinal(e => dictSink && dictSink.final && dictSink.final(e.text || ''));
+      d.onState(e => dictSink && dictSink.state && dictSink.state(e.state, e.reason));
+    }
+    dictSink = sink;
+    return d.start();   // called straight from the click: nothing awaited before it
+  }
+  function startClaudeDictation() {
+    baseText = $('#dictText').value.trim(); finalText = '';
+    const show = partial => { $('#dictText').value = [baseText, finalText, (partial || '').trim()].filter(Boolean).join(', '); };
+    dictate({
+      partial: show,
+      final: text => { if (text.trim()) finalText += (finalText ? ', ' : '') + text.trim(); show(''); },
+      state: st => {
+        if (st === 'listening') setMic(true);
+        else { const was = listening; setMic(false); if (was && $('#dictText').value.trim()) parseInput(); }
+      },
+    }).catch(e => setMic(false, e && e.code === 'not_granted' ? 'Mic permission declined — you can type instead.' : 'Couldn’t start the mic — try again.'));
+  }
   function startListening() {
+    if (caps.dictation) return startClaudeDictation();
     if (!SR) {
       $('#micStatus').innerHTML = 'Voice input isn’t supported in this browser — tap the box and use your keyboard’s 🎤 instead.';
       $('#dictText').focus();
@@ -462,7 +586,10 @@
     };
     try { rec.start(); setMic(true); } catch (e) { setMic(false, 'Could not start the mic'); }
   }
-  $('#micBtn').onclick = () => { if (listening && rec) rec.stop(); else startListening(); };
+  $('#micBtn').onclick = () => {
+    if (listening) { if (caps.dictation) caps.dictation.stop().catch(() => {}); else if (rec) rec.stop(); return; }
+    startListening();
+  };
 
   function matchGoal(text) {
     const t = text.toLowerCase();
@@ -826,6 +953,8 @@
 
   // ---------------- Settings ----------------
   function renderSettings() {
+    $('#dataNote').textContent = Sync.live ? 'Your data is saved privately to your Claude account and syncs between your phone and laptop (a copy also stays on this device for offline use). Backups are still handy.' : 'Data lives in this browser only. Back it up now and then, and use Restore to move it to another phone or laptop.';
+    $('#installBox').hidden = !(window.claude && window.claude.use);
     $('#rulesList').innerHTML = state.rules.length ? state.rules.map((r, i) => `<li><span>“${esc(r.match)}” → ${cat(r.category).icon} ${esc(cat(r.category).name)}</span><button data-i="${i}" aria-label="Remove rule">×</button></li>`).join('') : '<li class="muted">No rules yet.</li>';
     $$('#rulesList button').forEach(b => b.onclick = () => { state.rules.splice(+b.dataset.i, 1); save(); renderSettings(); });
     $('#ruleCat').innerHTML = catOptions('dining');
@@ -853,6 +982,10 @@
     save(); ['#newCatName', '#newCatIcon', '#newCatKw'].forEach(s => $(s).value = ''); renderSettings(); toast(`Added “${esc(name)}”`);
   };
   function download(name, content, type) {
+    if (caps.downloads) {
+      caps.downloads.save({ filename: name, data: content }).then(() => toast('Saved ' + esc(name))).catch(e => { if (!e || e.code !== 'declined') toast('Couldn’t save the file' + (e && e.message ? ': ' + esc(e.message) : '')); });
+      return;
+    }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([content], { type }));
     a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
@@ -908,11 +1041,17 @@
     g('New MacBook', 'purchase', 180000, 10, [[30, 25000, null]]);
   }
 
+  // ---------------- Shared helpers for the assistant (ai.js) ----------------
+  window.SW = {
+    get state() { return state; }, caps, cat, allCats, classify, monthTotals, monthOf, todayISO, shiftMonth, monthLabel, fmt, fmtR, esc, prettyDate,
+    nextOcc, ruleNext, perMonth, schedLabel, addD, goalSaved, monthsBetween, GOAL_KINDS, go, toast, merchantKey, MONTHS, dictate,
+  };
+
   // ---------------- Wiring ----------------
-  const NAV = [['home', 'Home'], ['activity', 'Activity'], ['add', 'Add'], ['goals', 'Pots'], ['import', 'Import']];
+  const NAV = [['home', 'Home'], ['activity', 'Activity'], ['add', 'Add'], ['ask', 'Ask ✨'], ['goals', 'Pots'], ['import', 'Import']];
   $('#deskNav').innerHTML = NAV.map(([v, l]) => `<button data-go="${v}">${l}</button>`).join('');
   document.addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) { e.preventDefault(); go(b.dataset.go); } });
-  $('#settingsBtn').onclick = () => go(ui.view === 'settings' ? 'home' : 'settings');
+  $('#settingsBtn').onclick = () => go(ui.view === 'prefs' ? 'home' : 'prefs');
   $$('[data-month]').forEach(b => b.onclick = () => { ui.month = shiftMonth(ui.month, +b.dataset.month); renderHome(); });
   ['#search', '#fMonth', '#fCat', '#fDir'].forEach(s => $(s).addEventListener(s === '#search' ? 'input' : 'change', renderActivity));
   window.addEventListener('hashchange', () => go(location.hash.slice(1)));
@@ -920,12 +1059,31 @@
   if (!SR) $('#micStatus').textContent = 'Tip: voice works best in Chrome / Safari. You can also use your keyboard’s mic.';
 
   if (!state.recurring) state.recurring = [];
-  runRecurring();
+  const hosted = !!(window.claude && typeof window.claude.use === 'function');
+  if (!hosted) runRecurring();   // hosted: wait for the cloud copy first so devices don't double-log
+  if (hosted) {
+    (async () => {
+      const names = ['db', 'user', 'dictation', 'downloads', 'desktop', 'sample'];
+      const got = await Promise.all(names.map(n => window.claude.use(n).catch(() => null)));
+      names.forEach((n, i) => { caps[n] = got[i]; });
+      document.body.classList.toggle('has-ai', !!caps.sample);
+      if (caps.dictation) $('#micStatus').textContent = 'Tap to speak';
+      if (window.SWAI) SWAI.capsReady();
+      renderInstall();
+      let id = null;
+      try { id = caps.user ? await caps.user.id() : null; } catch (e) {}
+      if (caps.db && id) Sync.start(caps.db, id, () => { runRecurring(); render(); });
+      else { Sync.setStatus('local'); runRecurring(); render(); }
+    })();
+  }
+  function renderInstall() {
+    const box = $('#installBox'); if (!box) return;
+    const d = caps.desktop;
+    const btn = $('#installDesktop');
+    if (d && d.install) d.install.state().then(s => { btn.hidden = s !== 'available'; }).catch(() => {});
+    btn.onclick = () => d && d.install.request().catch(() => {});
+  }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && runRecurring()) render(); });
   go(location.hash.slice(1) || 'home');
-  if (!state.txns.length && !state.goals.length && ui.view === 'home') {
-    $('#heroDelta').innerHTML = 'Welcome! Tap the mic to log your first expense — or <button class="link" id="tryDemo" style="color:inherit;text-decoration:underline">load sample data</button> to look around.';
-    $('#tryDemo').onclick = () => { demo(); save(); ui.month = demoMonth(); go('home'); };
-  }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

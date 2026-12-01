@@ -19,6 +19,7 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="logo">₹</span><span>Spendwise</span></div>
+    <span class="sync" id="syncStatus" hidden></span>
     <nav class="desk-nav" id="deskNav"></nav>
     <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -45,6 +46,7 @@
           <div><span class="label">Left over</span><b id="statLeft">₹0</b></div>
         </div>
       </div>
+      <button class="ai-cta" data-ask="review"><span>✨</span><span><b>Monthly review</b><small>Ask Spendwise what changed this month and where to save</small></span><span class="arrow">›</span></button>
       <div class="grid-2">
         <div class="card">
           <div class="card-head"><h3>Where it went</h3></div>
@@ -77,6 +79,7 @@
           <button class="btn ghost" id="addBlank">+ Blank row</button>
           <button class="btn primary" id="parseBtn">Read it</button>
         </div>
+        <div class="muted small" style="margin-top:12px">Have a bank statement? <button class="link" data-go="import">Import it instead</button></div>
       </div>
       <div class="card" id="previewCard" hidden>
         <div class="card-head"><h3>Check and save</h3><span class="muted" id="previewCount"></span></div>
@@ -157,17 +160,52 @@
       </div>
     </section>
 
+    <!-- ASK -->
+    <section class="view" id="view-ask">
+      <div class="card chat-card">
+        <div class="card-head"><h3>✨ Ask Spendwise</h3><span class="muted small" id="aiModel">Claude Opus</span></div>
+        <div class="ai-off" id="aiOff" hidden>
+          <b>The assistant runs inside Claude.</b>
+          <span>Open Spendwise from your Claude account to chat with it — it uses your own Claude plan. The forecast below works everywhere.</span>
+        </div>
+        <div class="chat-log" id="chatLog"></div>
+        <div class="chips ai-chips" id="aiChips"></div>
+        <form class="chat-input" id="chatForm">
+          <textarea id="chatText" rows="1" placeholder="Ask about your money…"></textarea>
+          <button type="button" class="chat-mic" id="chatMic" aria-label="Speak your question" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg></button>
+          <button type="submit" class="btn primary" id="chatSend">Ask</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Cash-flow forecast</h3><span class="muted small" id="fcNote"></span></div>
+        <div class="fc-stats" id="fcStats"></div>
+        <div class="fc-wrap"><canvas id="fcChart"></canvas></div>
+        <p class="muted small" id="fcAssume"></p>
+        <div class="card-head" style="margin-top:14px"><h3>Coming up in the next 30 days</h3></div>
+        <ul class="txn-list" id="upcomingList"></ul>
+      </div>
+    </section>
+
     <!-- SETTINGS -->
-    <section class="view" id="view-settings">
+    <section class="view" id="view-prefs">
       <div class="card">
         <h2 class="view-title">Settings</h2>
         <h3>Your data</h3>
-        <p class="muted small">Data lives in this browser only. Back it up now and then, and use Restore to move it to another phone or laptop.</p>
+        <p class="muted small" id="dataNote">Data lives in this browser only. Back it up now and then, and use Restore to move it to another phone or laptop.</p>
         <div class="row-actions left">
           <button class="btn" id="exportJson">Download backup</button>
           <label class="btn">Restore backup<input type="file" id="importJson" accept=".json" hidden /></label>
           <button class="btn" id="exportCsv">Export CSV</button>
         </div>
+      </div>
+      <div class="card" id="installBox">
+        <h3>Open it like an app</h3>
+        <ul class="install-list">
+          <li><b>Mac / Windows:</b> in the Claude desktop app, install Spendwise as its own app with an icon. <button class="btn" id="installDesktop" hidden>Install as desktop app</button></li>
+          <li><b>iPhone:</b> open this page's link in Safari → Share → <i>Add to Home Screen</i>.</li>
+          <li><b>Android:</b> open the link in Chrome → ⋮ menu → <i>Add to Home screen</i>.</li>
+        </ul>
+        <p class="muted small">The shortcut opens Spendwise signed in to your Claude account, so your data and the assistant come with it.</p>
       </div>
       <div class="card">
         <h3>Learned rules</h3>
@@ -202,7 +240,7 @@
     <button data-go="activity"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Activity</span></button>
     <button data-go="add" class="tab-add"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg><span>Add</span></button>
     <button data-go="goals"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg><span>Pots</span></button>
-    <button data-go="import"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg><span>Import</span></button>
+    <button data-go="ask"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span>Ask</span></button>
   </nav>
 
   <dialog id="modal"><form method="dialog" id="modalForm"></form></dialog>
@@ -215,5 +253,6 @@
   <script src="parser.js"></script>
   <script src="statement.js"></script>
   <script src="app.js" defer></script>
+  <script src="ai.js" defer></script>
 </body>
 </html>
